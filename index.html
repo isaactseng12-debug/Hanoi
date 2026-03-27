@@ -1,0 +1,1714 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+    <title>Holiday in Hanoi</title>
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/drag-drop-touch"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Noto+Sans+TC:wght@300;400;500;700;900&family=Space+Grotesk:wght@300;500;700&display=swap" rel="stylesheet">
+    
+    <!-- 引入 Leaflet 地圖套件 -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        let app, auth, db;
+        
+        try {
+            app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+        } catch(e) {
+            console.log("Firebase not initialized in preview mode.");
+        }
+        
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'vietnam-adventure-hanoi';
+
+        window.travelApp = {
+            db: db,
+            auth: auth,
+            user: null,
+            favorites: [],
+            visited: [], 
+            expenses: [], 
+            personalNotes: {}, 
+            dayOrders: {},     
+            customItems: {},   
+            exchangeRate: 0.0013,
+            itineraryData: {},
+            exploreData: [],
+            appId: appId
+        };
+
+        const initAuth = async () => {
+            if(!auth) return;
+            try {
+                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                    await signInWithCustomToken(auth, __initial_auth_token);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (err) { 
+                console.error("Auth failed", err); 
+            }
+        };
+
+        if(auth) {
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    window.travelApp.user = user;
+                    syncFavorites(user.uid);
+                }
+            });
+        }
+
+        const syncFavorites = (uid) => {
+            if(!db) return;
+            const favDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'favorites');
+            onSnapshot(favDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.favorites = docSnap.data().items || [];
+                    if (document.getElementById('explore') && !document.getElementById('explore').classList.contains('hidden')) renderExplore();
+                }
+            }, (err) => console.error("Sync error", err));
+
+            const visitedDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'visited');
+            onSnapshot(visitedDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.visited = docSnap.data().items || [];
+                    if (document.getElementById('explore') && !document.getElementById('explore').classList.contains('hidden')) renderExplore();
+                    if (document.getElementById('mapTab') && !document.getElementById('mapTab').classList.contains('hidden')) initOrUpdateMap();
+                }
+            }, (err) => console.error("Sync error", err));
+
+            const expensesDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'expenses');
+            onSnapshot(expensesDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.expenses = docSnap.data().items || [];
+                    if (document.getElementById('expenses') && !document.getElementById('expenses').classList.contains('hidden')) renderExpenses();
+                }
+            }, (err) => console.error("Sync error", err));
+
+            const notesDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'personalNotes');
+            onSnapshot(notesDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.personalNotes = docSnap.data().items || {};
+                    if (document.getElementById('itinerary') && !document.getElementById('itinerary').classList.contains('hidden')) renderDay(currentDay);
+                    if (document.getElementById('explore') && !document.getElementById('explore').classList.contains('hidden')) renderExplore();
+                }
+            }, (err) => console.error("Sync error", err));
+
+            const ordersDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'dayOrders');
+            onSnapshot(ordersDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.dayOrders = docSnap.data().items || {};
+                    if (document.getElementById('itinerary') && !document.getElementById('itinerary').classList.contains('hidden')) renderDay(currentDay);
+                }
+            }, (err) => console.error("Sync error", err));
+
+            const customDoc = doc(db, 'artifacts', appId, 'users', uid, 'settings', 'customItems');
+            onSnapshot(customDoc, (docSnap) => {
+                if (docSnap.exists()) {
+                    window.travelApp.customItems = docSnap.data().items || {};
+                    if (document.getElementById('itinerary') && !document.getElementById('itinerary').classList.contains('hidden')) renderDay(currentDay);
+                }
+            }, (err) => console.error("Sync error", err));
+        };
+
+        initAuth();
+
+        window.saveFavoriteToCloud = async (newFavs) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'favorites'), { items: newFavs }); } catch (e) {}
+        };
+
+        window.saveVisitedToCloud = async (newVisited) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'visited'), { items: newVisited }); } catch (e) {}
+        };
+
+        window.saveExpensesToCloud = async (newExpenses) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'expenses'), { items: newExpenses }); } catch (e) {}
+        };
+
+        window.savePersonalNotesToCloud = async (newNotes) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'personalNotes'), { items: newNotes }); } catch (e) {}
+        };
+
+        window.saveOrdersToCloud = async (newOrders) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'dayOrders'), { items: newOrders }); } catch (e) {}
+        };
+
+        window.saveCustomItemsToCloud = async (newCustomItems) => {
+            if (!window.travelApp.user || !db) return;
+            const uid = window.travelApp.user.uid;
+            try { await setDoc(doc(db, 'artifacts', appId, 'users', uid, 'settings', 'customItems'), { items: newCustomItems }); } catch (e) {}
+        };
+    </script>
+
+    <style>
+        :root {
+            --warm-bg: #fdfcf9; /* Slightly brighter warm bg for modern feel */
+            --soft-black: #1a1a1a;
+            --tag-orange: #f15a24;
+        }
+
+        body { 
+            font-family: 'Plus Jakarta Sans', 'Noto Sans TC', sans-serif; 
+            background-color: var(--warm-bg);
+            color: var(--soft-black);
+            -webkit-tap-highlight-color: transparent;
+            padding-top: env(safe-area-inset-top);
+        }
+
+        .magazine-title { font-family: 'Space Grotesk', sans-serif; letter-spacing: -0.04em; line-height: 1.05; }
+        .magazine-label { letter-spacing: 0.25em; text-transform: uppercase; font-size: 10px; font-weight: 800; color: #a3a3a3; }
+
+        .content-card {
+            background: #ffffff;
+            border-radius: 28px;
+            box-shadow: 0 12px 32px -4px rgba(0,0,0,0.04), 0 4px 12px -4px rgba(0,0,0,0.02);
+            border: 1px solid rgba(0,0,0,0.03);
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        
+        .content-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 20px 40px -4px rgba(0,0,0,0.08), 0 8px 16px -4px rgba(0,0,0,0.04);
+        }
+
+        .nav-container {
+            /* Styling moved directly to HTML class for the floating pill effect */
+        }
+
+        .nav-active-dot::after {
+            content: '';
+            position: absolute;
+            bottom: -8px; left: 50%;
+            transform: translateX(-50%);
+            width: 4px; height: 4px;
+            background: var(--tag-orange);
+            border-radius: 50%;
+            box-shadow: 0 0 8px var(--tag-orange);
+        }
+
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        
+        .photo-hero {
+            position: absolute;
+            inset: 0;
+            background-image: url('https://images.unsplash.com/photo-1639806413641-7fee4d566b69?w=1600&auto=format&fit=crop&q=80');
+            background-size: cover;
+            background-position: center;
+            background-color: #d1d1d1;
+            z-index: 0;
+            transform: scale(1.05); /* Slight scale for parallax feel */
+        }
+
+        .hero-overlay {
+            position: relative;
+            height: 100%;
+            min-height: 480px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            z-index: 10;
+        }
+
+        .hero-city-name {
+            font-size: clamp(4.5rem, 10vw, 7.5rem);
+            font-weight: 900;
+            color: white;
+            text-shadow: 0 20px 40px rgba(0,0,0,0.5);
+            letter-spacing: -0.05em;
+            font-family: 'Space Grotesk', sans-serif;
+            margin-bottom: -0.5rem;
+        }
+
+        .hero-date-range {
+            font-size: 0.85rem;
+            font-weight: 800;
+            color: white;
+            background: rgba(0,0,0,0.25);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            padding: 12px 28px;
+            border-radius: 100px;
+            letter-spacing: 0.15em;
+            display: inline-block;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+            margin-top: 1.5rem;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+
+        .hero-mask {
+            position: absolute;
+            inset: 0;
+            background: linear-gradient(to bottom, rgba(0,0,0,0.1) 0%, transparent 30%, transparent 60%, rgba(0,0,0,0.6) 100%);
+            z-index: 5;
+        }
+
+        input[type="number"]::-webkit-inner-spin-button,
+        input[type="number"]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        
+        .leaflet-popup-content p { margin: 0 !important; }
+        .leaflet-popup-content h4 { margin: 0 0 8px 0 !important; }
+        
+        /* Modal Blur Enhancement */
+        #aiModalBg, #addToDayModalBg {
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+        }
+    </style>
+</head>
+
+<body class="min-h-screen pb-32 md:pb-12 relative">
+
+    <div id="custom-toast" class="fixed top-24 left-1/2 transform -translate-x-1/2 bg-black/80 backdrop-blur-xl text-white px-6 py-3.5 rounded-full shadow-2xl z-[200] text-sm font-bold transition-opacity duration-300 opacity-0 pointer-events-none whitespace-nowrap border border-white/10">
+        提示訊息
+    </div>
+
+    <!-- 頂部標題與導覽列 -->
+    <header class="sticky top-0 z-50 bg-[#fdfcf9]/80 backdrop-blur-xl border-b border-black/5 transition-all">
+        <div class="max-w-6xl mx-auto px-5 md:px-8 py-4 flex justify-between items-center">
+            <div class="active:scale-95 transition-transform cursor-pointer flex-shrink-0" onclick="showTab('home')">
+                <p class="magazine-label mb-0.5 opacity-60">NORTH VIETNAM</p>
+                <h1 id="pageTitle" class="text-xl md:text-2xl font-black magazine-title uppercase italic tracking-tight text-neutral-900">Holiday in Hanoi</h1>
+            </div>
+
+            <!-- 桌面版導覽按鈕 -->
+            <nav class="hidden md:flex items-center gap-2 bg-white/70 backdrop-blur-md px-2 py-2 rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.03)] border border-black/5">
+                <button onclick="showTab('home')" id="nav-desktop-home" class="nav-btn-desktop text-neutral-900 font-bold text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 transition-colors"><i data-lucide="home" class="w-4 h-4"></i> 首頁</button>
+                <button onclick="showTab('itinerary')" id="nav-desktop-itinerary" class="nav-btn-desktop text-neutral-500 text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 hover:text-neutral-900 transition-colors"><i data-lucide="calendar-range" class="w-4 h-4"></i> 行程</button>
+                <button onclick="showTab('explore')" id="nav-desktop-explore" class="nav-btn-desktop text-neutral-500 text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 hover:text-neutral-900 transition-colors"><i data-lucide="search" class="w-4 h-4"></i> 探索</button>
+                <button onclick="showTab('mapTab')" id="nav-desktop-mapTab" class="nav-btn-desktop text-neutral-500 text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 hover:text-neutral-900 transition-colors"><i data-lucide="map" class="w-4 h-4"></i> 地圖</button>
+                <button onclick="showTab('phrases')" id="nav-desktop-phrases" class="nav-btn-desktop text-neutral-500 text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 hover:text-neutral-900 transition-colors"><i data-lucide="message-circle" class="w-4 h-4"></i> 越文</button>
+                <button onclick="showTab('expenses')" id="nav-desktop-expenses" class="nav-btn-desktop text-neutral-500 text-[13px] tracking-wide flex items-center gap-2 px-4 py-2 rounded-full hover:bg-neutral-100 hover:text-neutral-900 transition-colors"><i data-lucide="wallet" class="w-4 h-4"></i> 記帳</button>
+            </nav>
+
+            <div class="flex items-center gap-2 md:gap-3">
+                <div id="weatherBadge" class="flex items-center gap-2.5 bg-white/80 backdrop-blur-md px-4 py-2.5 rounded-full shadow-sm border border-black/5 flex-shrink-0">
+                    <span id="headerTemp" class="text-xs font-bold text-neutral-800">--°C</span>
+                    <div class="w-px h-3 bg-neutral-200"></div>
+                    <span class="text-[9px] font-black text-neutral-400 uppercase tracking-widest">HAN</span>
+                </div>
+                <button onclick="refreshData()" class="w-10 h-10 flex items-center justify-center bg-white/80 backdrop-blur-md rounded-full shadow-sm border border-black/5 text-neutral-500 hover:text-[var(--tag-orange)] hover:bg-orange-50 transition-all active:scale-90 flex-shrink-0" title="同步最新表格資料">
+                    <i data-lucide="refresh-cw" class="w-4 h-4" id="refreshIcon"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <div id="aiModal" class="fixed inset-0 z-[100] hidden items-center justify-center pointer-events-none p-4 md:p-6">
+        <div class="absolute inset-0 bg-black/40 pointer-events-auto transition-opacity opacity-0" id="aiModalBg" onclick="closeAiModal()"></div>
+        <div class="bg-white w-full max-w-lg mx-auto rounded-[32px] p-8 pb-10 pointer-events-auto transform translate-y-8 opacity-0 transition-all duration-500 shadow-2xl relative" id="aiModalContent">
+            <button onclick="closeAiModal()" class="absolute top-6 right-6 w-9 h-9 flex items-center justify-center bg-neutral-50 border border-neutral-100 text-neutral-400 rounded-full hover:bg-neutral-200 transition-colors active:scale-95">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+            <div class="flex items-center gap-4 mb-6 pr-8">
+                <div class="w-14 h-14 bg-gradient-to-br from-orange-400 to-rose-500 rounded-full flex items-center justify-center shadow-[0_8px_16px_rgba(241,90,36,0.3)] flex-shrink-0">
+                    <i data-lucide="sparkles" class="w-6 h-6 text-white"></i>
+                </div>
+                <div>
+                    <h3 class="text-2xl font-black italic magazine-title leading-tight text-neutral-900">AI Local Guide</h3>
+                    <p class="text-[10px] font-black tracking-[0.2em] text-[var(--tag-orange)] uppercase mt-1">Powered by Gemini ✨</p>
+                </div>
+            </div>
+            <div id="aiModalBody" class="text-sm text-neutral-600 leading-relaxed min-h-[120px]"></div>
+        </div>
+    </div>
+
+    <div id="addToDayModal" class="fixed inset-0 z-[110] hidden items-center justify-center pointer-events-none p-4">
+        <div class="absolute inset-0 bg-black/40 pointer-events-auto transition-opacity opacity-0" id="addToDayModalBg" onclick="closeAddToDayModal()"></div>
+        <div class="bg-white w-full max-w-sm mx-auto rounded-[32px] p-6 md:p-8 pointer-events-auto transform translate-y-8 opacity-0 transition-all duration-400 shadow-2xl relative border border-white/20" id="addToDayModalContent">
+            <button onclick="closeAddToDayModal()" class="absolute top-5 right-5 w-8 h-8 flex items-center justify-center bg-neutral-50 text-neutral-400 rounded-full hover:bg-neutral-200 transition-colors">
+                <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+            <div class="mb-6 pr-8 border-b border-black/5 pb-4">
+                <h3 class="text-2xl font-black italic magazine-title text-neutral-900">Add to Plan</h3>
+                <p class="text-[10px] font-bold tracking-widest text-[var(--tag-orange)] uppercase mt-1 truncate" id="addToDayItemName">Item Name</p>
+            </div>
+            <div id="addToDayList" class="space-y-3 max-h-[50vh] overflow-y-auto hide-scrollbar"></div>
+        </div>
+    </div>
+
+    <main class="max-w-6xl mx-auto px-4 md:px-8 mt-4 md:mt-8">
+        
+        <section id="home" class="tab-content space-y-6 md:space-y-8 animate-in fade-in duration-700">
+            <div class="relative overflow-hidden rounded-[32px] md:rounded-[40px] shadow-2xl h-[500px] md:h-[600px] bg-neutral-200 w-full border border-black/5">
+                <div class="photo-hero"></div>
+                <div class="hero-mask"></div>
+                <div class="hero-overlay">
+                    <p class="text-white/90 text-[11px] font-black tracking-[0.6em] mb-4 uppercase drop-shadow-md">Volume 01</p>
+                    <h2 class="hero-city-name">Hà Nội</h2>
+                    <p class="hero-date-range uppercase">2026.04.17 — 04.22</p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
+                <div class="content-card p-6 md:p-8 flex flex-col justify-center bg-white/80 backdrop-blur-sm">
+                    <p class="magazine-label text-[9px] md:text-[10px] mb-2 opacity-60">當地時間</p>
+                    <p id="localTime" class="text-3xl md:text-4xl font-black tracking-tight text-neutral-900">--:--</p>
+                </div>
+                <div class="content-card p-6 md:p-8 flex flex-col justify-center bg-white/80 backdrop-blur-sm">
+                    <p class="magazine-label text-[9px] md:text-[10px] mb-2 opacity-60">當前匯率</p>
+                    <p id="rateText" class="text-xl md:text-2xl font-black tracking-tight text-[var(--tag-orange)]">--</p>
+                </div>
+                
+                <div class="col-span-2 md:col-span-2 content-card p-6 md:p-8 bg-white/80 backdrop-blur-sm">
+                    <div class="flex justify-between items-end mb-5">
+                        <h3 class="magazine-label text-[10px]">Weather Forecast</h3>
+                        <span class="text-[9px] font-bold text-neutral-400">7-DAY VIEW</span>
+                    </div>
+                    <div id="weeklyWeather" class="flex gap-4 overflow-x-auto pb-2 hide-scrollbar"></div>
+                </div>
+            </div>
+
+            <div class="w-full pb-8">
+                <div class="content-card p-8 md:p-12 bg-white relative overflow-hidden">
+                    <div class="absolute top-0 right-0 p-8 opacity-[0.02] pointer-events-none hidden md:block">
+                        <i data-lucide="banknote" class="w-64 h-64 transform rotate-12"></i>
+                    </div>
+                    <div class="flex justify-between items-center mb-10">
+                        <h3 class="text-[12px] font-black uppercase tracking-widest text-neutral-400">Currency Converter</h3>
+                        <button onclick="clearConverter()" class="text-[10px] font-black text-neutral-500 bg-neutral-50 hover:bg-neutral-100 px-5 py-2.5 rounded-full active:scale-95 transition-all">RESET</button>
+                    </div>
+                    
+                    <div class="flex flex-col md:flex-row gap-10 md:gap-16 items-center">
+                        <div class="relative group w-full flex-1 bg-neutral-50/50 p-6 rounded-3xl border border-transparent focus-within:border-orange-100 focus-within:bg-white transition-all">
+                            <span class="magazine-label text-[10px] block mb-2 opacity-50 group-focus-within:opacity-100 transition-opacity group-focus-within:text-[var(--tag-orange)]">VND (K)</span>
+                            <input id="vndInput" type="number" inputmode="decimal" placeholder="0" oninput="calcToTwd()" class="text-6xl md:text-7xl font-black tracking-tighter outline-none w-full bg-transparent placeholder-neutral-200 text-neutral-800"/>
+                        </div>
+                        <div class="h-px w-full md:h-20 md:w-px bg-neutral-200 flex-shrink-0"></div>
+                        <div class="relative group w-full flex-1 bg-neutral-50/50 p-6 rounded-3xl border border-transparent focus-within:border-orange-100 focus-within:bg-white transition-all">
+                            <span class="magazine-label text-[10px] block mb-2 opacity-50 group-focus-within:opacity-100 transition-opacity group-focus-within:text-[var(--tag-orange)]">TWD (NT$)</span>
+                            <input id="twdInput" type="number" inputmode="decimal" placeholder="0" oninput="calcToVnd()" class="text-6xl md:text-7xl font-black tracking-tighter outline-none w-full bg-transparent placeholder-neutral-200 text-neutral-800"/>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="itinerary" class="tab-content hidden pb-10">
+            <div class="sticky top-[73px] md:top-[77px] z-40 bg-[#fdfcf9]/90 backdrop-blur-xl pt-4 pb-6 -mx-4 px-4 md:-mx-8 md:px-8 transition-all">
+                 <div id="dayButtons" class="flex flex-nowrap md:flex-wrap overflow-x-auto gap-3 md:gap-4 hide-scrollbar justify-start md:justify-center"></div>
+            </div>
+            
+            <div class="max-w-4xl mx-auto">
+                <div id="timeline" class="space-y-6 md:space-y-8 mt-2">
+                    <div class="py-12 text-center text-neutral-400 font-bold">正在載入行程資料...</div>
+                </div>
+            </div>
+        </section>
+
+        <section id="explore" class="tab-content hidden pb-10">
+            <div class="flex flex-col sm:flex-row gap-4 sticky top-[73px] md:top-[77px] z-40 bg-[#fdfcf9]/90 backdrop-blur-xl py-4 md:py-6 -mx-4 px-4 md:-mx-8 md:px-8 mb-4 transition-all">
+                <div class="relative flex-1">
+                    <select id="categoryFilter" class="w-full bg-white border border-black/5 rounded-2xl pl-6 pr-12 py-4 md:py-5 text-[11px] font-black tracking-widest shadow-sm outline-none appearance-none cursor-pointer text-neutral-700 focus:ring-2 focus:ring-orange-100 transition-shadow"></select>
+                    <i data-lucide="chevron-down" class="absolute right-6 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 pointer-events-none"></i>
+                </div>
+                <div class="relative flex-1">
+                    <select id="areaFilter" class="w-full bg-white border border-black/5 rounded-2xl pl-6 pr-12 py-4 md:py-5 text-[11px] font-black tracking-widest shadow-sm outline-none appearance-none cursor-pointer text-neutral-700 focus:ring-2 focus:ring-orange-100 transition-shadow"></select>
+                    <i data-lucide="chevron-down" class="absolute right-6 top-1/2 -translate-y-1/2 w-4 h-4 text-neutral-400 pointer-events-none"></i>
+                </div>
+            </div>
+            
+            <div class="max-w-4xl mx-auto">
+                <div id="exploreList" class="space-y-6 md:space-y-8"></div>
+            </div>
+        </section>
+        
+        <section id="mapTab" class="tab-content hidden py-6 md:pt-8 pb-10 animate-in fade-in duration-500">
+            <div class="mb-8">
+                <h3 class="text-4xl md:text-5xl font-black magazine-title italic text-[var(--tag-orange)] uppercase tracking-tight">Discover Map</h3>
+                <p class="magazine-label mt-2 text-[11px]">All Locations Near You</p>
+            </div>
+            
+            <div class="h-[70vh] min-h-[500px] w-full rounded-[32px] md:rounded-[40px] overflow-hidden shadow-2xl border border-black/5 relative z-10 bg-neutral-100">
+                <div id="interactiveMap" class="w-full h-full z-0 relative"></div>
+                <div id="mapLoading" class="absolute top-6 left-1/2 transform -translate-x-1/2 bg-black/80 backdrop-blur-lg text-white px-6 py-3.5 rounded-full text-[12px] font-bold z-[1000] shadow-[0_8px_32px_rgba(0,0,0,0.2)] flex items-center gap-3 transition-opacity duration-500 opacity-0 pointer-events-none border border-white/10">
+                    <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-[var(--tag-orange)]"></i> 
+                    正在繪製地標... (<span id="mapProgress">0</span>/<span id="mapTotal">0</span>)
+                </div>
+            </div>
+        </section>
+
+        <section id="expenses" class="tab-content hidden py-6 md:pt-8 pb-10 animate-in fade-in">
+            <div class="mb-10">
+                <h3 class="text-4xl md:text-5xl font-black magazine-title italic text-[var(--tag-orange)] uppercase tracking-tight">LEDGER</h3>
+                <p class="magazine-label mt-2 text-[11px]">Shared Expenses & Settlement</p>
+            </div>
+            
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 md:gap-12">
+                <div class="lg:col-span-5 space-y-6 md:space-y-8">
+                    <div class="content-card p-6 md:p-10">
+                        <div class="flex justify-between items-center mb-6">
+                            <h4 class="text-[12px] font-black tracking-widest uppercase text-neutral-400">Add New Record</h4>
+                        </div>
+                        <div class="space-y-5">
+                            <input id="expItem" type="text" placeholder="花費項目 (例: 晚餐)" class="w-full bg-neutral-50 border border-neutral-100 px-5 py-4 rounded-2xl text-sm outline-none font-bold text-neutral-800 transition-all focus:bg-white focus:ring-2 focus:ring-orange-100" />
+                            <input id="expPayer" type="text" placeholder="付款人 (例: 小明)" class="w-full bg-neutral-50 border border-neutral-100 px-5 py-4 rounded-2xl text-sm outline-none font-bold text-neutral-800 transition-all focus:bg-white focus:ring-2 focus:ring-orange-100" />
+                            <div class="flex gap-3">
+                                <select id="expCurrency" class="bg-neutral-100 border border-transparent px-5 py-4 rounded-2xl text-sm font-black outline-none text-neutral-800 cursor-pointer">
+                                    <option value="VND">VND</option>
+                                    <option value="TWD">TWD</option>
+                                </select>
+                                <input id="expAmount" type="number" inputmode="decimal" placeholder="金額" class="flex-1 bg-neutral-50 border border-neutral-100 px-5 py-4 rounded-2xl text-sm outline-none font-bold text-neutral-800 transition-all focus:bg-white focus:ring-2 focus:ring-orange-100" />
+                            </div>
+                            <button onclick="addExpense()" class="w-full bg-neutral-900 hover:bg-black text-white py-4 md:py-5 rounded-2xl text-[12px] font-black tracking-widest uppercase active:scale-95 transition-all mt-4 shadow-[0_8px_20px_rgba(0,0,0,0.1)]">
+                                + 新增花費
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="expenseSummary"></div>
+                </div>
+
+                <div class="lg:col-span-7">
+                    <p class="magazine-label mb-5 text-[11px]">Recent Records</p>
+                    <div id="expenseList" class="space-y-4 md:space-y-5 pb-8"></div>
+                </div>
+            </div>
+        </section>
+
+        <section id="phrases" class="tab-content hidden py-6 md:pt-8 pb-10 animate-in fade-in">
+            <div class="mb-10">
+                <h3 class="text-4xl md:text-5xl font-black magazine-title italic text-[var(--tag-orange)] uppercase tracking-tight">Holiday in Hanoi</h3>
+                <p class="magazine-label mt-2 text-[11px]">Essential Phrases & AI Translator</p>
+            </div>
+
+            <div class="content-card p-8 md:p-10 mb-10 bg-gradient-to-br from-orange-50 to-rose-50/30 relative overflow-hidden border border-orange-100/50">
+                <div class="absolute -right-8 -top-8 opacity-[0.03] pointer-events-none hidden md:block">
+                    <i data-lucide="sparkles" class="w-64 h-64"></i>
+                </div>
+                <div class="relative z-10 max-w-3xl">
+                    <div class="flex items-center gap-3 mb-6">
+                        <i data-lucide="sparkles" class="w-6 h-6 text-[var(--tag-orange)]"></i>
+                        <p class="text-[12px] font-black tracking-widest uppercase text-[var(--tag-orange)]">AI Custom Translator</p>
+                    </div>
+                    <div class="flex gap-4 relative">
+                        <input type="text" id="aiPhraseInput" placeholder="想用越文說什麼？讓 AI 幫你翻譯..." class="flex-1 bg-white border border-black/5 px-6 py-5 rounded-2xl text-sm md:text-base outline-none font-bold text-neutral-800 shadow-[0_4px_20px_rgba(0,0,0,0.03)] transition-shadow focus:shadow-[0_8px_30px_rgba(0,0,0,0.06)]" />
+                        <button onclick="generateCustomPhrase()" class="bg-gradient-to-br from-orange-400 to-rose-500 text-white w-16 md:w-20 rounded-2xl active:scale-95 transition-transform flex items-center justify-center shadow-lg hover:shadow-xl">
+                            <i data-lucide="arrow-right" class="w-6 h-6 md:w-7 md:h-7"></i>
+                        </button>
+                    </div>
+                    <div id="aiPhraseResult" class="hidden mt-8 pt-6 border-t border-black/5"></div>
+                </div>
+            </div>
+            
+            <div class="sticky top-[73px] md:top-[77px] z-40 bg-[#fdfcf9]/90 backdrop-blur-xl py-4 mb-8 -mx-4 px-4 md:-mx-8 md:px-8 transition-all">
+                <div id="phraseCategoryButtons" class="flex flex-nowrap md:flex-wrap overflow-x-auto gap-3 md:gap-4 hide-scrollbar pb-2 md:pb-0"></div>
+            </div>
+            
+            <div id="phrasesList" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5 md:gap-6 pb-8"></div>
+        </section>
+    </main>
+
+    <!-- 🌟 手機版懸浮膠囊導覽列 (Floating Pill Nav) 🌟 -->
+    <nav class="fixed bottom-6 left-4 right-4 z-50 md:hidden pointer-events-none">
+        <div class="max-w-[360px] mx-auto flex justify-between items-center h-[68px] bg-white/85 backdrop-blur-2xl rounded-[34px] px-6 shadow-[0_10px_40px_rgba(0,0,0,0.12)] border border-white pointer-events-auto">
+            <button onclick="showTab('home')" id="nav-home" class="relative p-2.5 nav-active-dot text-neutral-900 transition-colors">
+                <i data-lucide="home" class="w-6 h-6"></i>
+            </button>
+            <button onclick="showTab('itinerary')" id="nav-itinerary" class="relative p-2.5 text-neutral-400 transition-colors">
+                <i data-lucide="calendar-range" class="w-6 h-6"></i>
+            </button>
+            <button onclick="showTab('explore')" id="nav-explore" class="relative p-2.5 text-neutral-400 transition-colors">
+                <i data-lucide="search" class="w-6 h-6"></i>
+            </button>
+            <button onclick="showTab('mapTab')" id="nav-mapTab" class="relative p-2.5 text-neutral-400 transition-colors">
+                <i data-lucide="map" class="w-6 h-6"></i>
+            </button>
+            <button onclick="showTab('phrases')" id="nav-phrases" class="relative p-2.5 text-neutral-400 transition-colors">
+                <i data-lucide="message-circle" class="w-6 h-6"></i>
+            </button>
+            <button onclick="showTab('expenses')" id="nav-expenses" class="relative p-2.5 text-neutral-400 transition-colors">
+                <i data-lucide="wallet" class="w-6 h-6"></i>
+            </button>
+        </div>
+    </nav>
+
+    <script>
+        const SHEET_ID = "1KG_JFf39AKOdfytnUFBYsQDFDRBhuaHDKpkRSfrCRjE";
+        let currentDay = "";
+        const apiKey = ""; 
+
+        function showToast(message) {
+            const toast = document.getElementById('custom-toast');
+            toast.innerText = message;
+            toast.classList.remove('opacity-0');
+            setTimeout(() => toast.classList.add('opacity-0'), 3000);
+        }
+
+        async function callGemini(prompt, isJson = false) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const payload = { contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.7 } };
+            if (isJson) {
+                payload.generationConfig.responseMimeType = "application/json";
+                payload.generationConfig.responseSchema = { type: "OBJECT", properties: { vi: { type: "STRING" }, zh: { type: "STRING" } } };
+            }
+            let retries = 5; let delay = 1000;
+            while (retries > 0) {
+                try {
+                    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                    if (!response.ok) throw new Error('API Request Failed');
+                    const data = await response.json();
+                    return data.candidates[0].content.parts[0].text;
+                } catch (error) {
+                    retries--;
+                    if (retries === 0) throw error;
+                    await new Promise(res => setTimeout(res, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        function openAiModal() {
+            const modal = document.getElementById('aiModal');
+            const bg = document.getElementById('aiModalBg');
+            const content = document.getElementById('aiModalContent');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => { bg.classList.remove('opacity-0'); content.classList.remove('translate-y-8', 'opacity-0'); }, 10);
+        }
+
+        function closeAiModal() {
+            const bg = document.getElementById('aiModalBg');
+            const content = document.getElementById('aiModalContent');
+            bg.classList.add('opacity-0');
+            content.classList.add('translate-y-8', 'opacity-0');
+            setTimeout(() => { const modal = document.getElementById('aiModal'); modal.classList.add('hidden'); modal.classList.remove('flex'); }, 400); 
+        }
+
+        async function getAiTips(b64Item) {
+            const item = window.decodeItem(b64Item);
+            const title = item.title || item.name || '未知景點';
+            const type = item.type || item.category || '景點';
+            
+            document.getElementById('aiModalBody').innerHTML = `
+                <div class="flex flex-col items-center justify-center py-10 text-neutral-400">
+                    <i data-lucide="sparkles" class="w-12 h-12 mb-5 animate-pulse text-[var(--tag-orange)]"></i>
+                    <p class="font-bold text-[12px] tracking-[0.2em] uppercase animate-pulse">Gemini is thinking...</p>
+                </div>
+            `;
+            openAiModal();
+            lucide.createIcons();
+            const prompt = `你現在是一位專精北越與河內旅遊的專業在地嚮導。使用者即將前往這個地點：「${title}」(類型：${type})。請針對這個地點，提供 3 個實用的在地提示。可能是必點美食、最佳拍照點、隱藏玩法或注意事項。要求：1. 請以繁體中文回答。2. 使用 HTML <ul> 和 <li> 標籤進行條列式呈現，不要使用 markdown。3. 語氣輕鬆專業，並在適當的地方加上 Emoji。4. 總字數限制在 150 字以內，簡潔有力。`;
+            try {
+                const response = await callGemini(prompt, false);
+                const cleanHTML = response.replace(/```html/g, '').replace(/```/g, '');
+                document.getElementById('aiModalBody').innerHTML = `
+                    <div class="mb-6 pb-6 border-b border-black/5">
+                        <span class="magazine-label text-[10px] opacity-60 bg-neutral-100 px-3 py-1.5 rounded-md text-neutral-600">Target Location</span>
+                        <h4 class="text-2xl font-black mt-2 text-neutral-800 leading-tight">${title}</h4>
+                    </div>
+                    <div class="ai-prose space-y-4 text-[15px]">${cleanHTML}</div>
+                `;
+            } catch (error) {
+                document.getElementById('aiModalBody').innerHTML = `
+                    <div class="text-center text-red-400 py-8">
+                        <i data-lucide="wifi-off" class="w-10 h-10 mx-auto mb-4 opacity-50"></i>
+                        <p class="font-bold text-lg">無法取得 AI 建議</p>
+                        <p class="text-sm mt-2 text-neutral-500">請檢查網路連線或稍後再試。</p>
+                    </div>
+                `;
+                lucide.createIcons();
+            }
+        }
+
+        window.currentItemForAdd = null;
+
+        window.openAddToDayModal = function(b64Item) {
+            try {
+                const item = window.decodeItem(b64Item);
+                window.currentItemForAdd = item;
+                document.getElementById('addToDayItemName').innerText = item.name || item.title || '未知景點';
+                
+                const days = Object.keys(window.travelApp.itineraryData).sort();
+                if (days.length === 0) { showToast("尚未載入任何行程天數，請先確認 Google 表格。"); return; }
+
+                document.getElementById('addToDayList').innerHTML = days.map(day => `
+                    <button onclick="confirmAddToDay('${day}')" class="w-full text-left px-6 py-4 md:py-5 bg-neutral-50 hover:bg-white hover:shadow-md border border-transparent hover:border-black/5 rounded-2xl font-bold text-neutral-700 active:scale-95 transition-all flex justify-between items-center group">
+                        ${day}
+                        <i data-lucide="plus-circle" class="w-5 h-5 text-neutral-300 group-hover:text-[var(--tag-orange)] transition-colors"></i>
+                    </button>
+                `).join("");
+                lucide.createIcons();
+                const modal = document.getElementById('addToDayModal'); const bg = document.getElementById('addToDayModalBg'); const content = document.getElementById('addToDayModalContent');
+                modal.classList.remove('hidden'); modal.classList.add('flex');
+                setTimeout(() => { bg.classList.remove('opacity-0'); content.classList.remove('translate-y-8', 'opacity-0'); }, 10);
+            } catch(e) {}
+        }
+
+        window.closeAddToDayModal = function() {
+            const bg = document.getElementById('addToDayModalBg'); const content = document.getElementById('addToDayModalContent');
+            bg.classList.add('opacity-0'); content.classList.add('translate-y-8', 'opacity-0');
+            setTimeout(() => { const modal = document.getElementById('addToDayModal'); modal.classList.add('hidden'); modal.classList.remove('flex'); }, 400); 
+        }
+
+        window.confirmAddToDay = function(day) {
+            if (!window.currentItemForAdd) return;
+            const item = window.currentItemForAdd;
+            const safeTitle = item.name || item.title || '未知景點';
+            
+            const itineraryItem = {
+                time: "Anytime", type: item.category || item.type || "探索", area: item.area || "",
+                title: safeTitle, note: item.note || "", address: item.address || "", phone: item.phone || "",
+                image: item.image || getDefaultImage(item.category || item.type),
+                openTime: item.openTime || "", rating: item.rating || "", map: item.map || ""
+            };
+
+            if (!window.travelApp.customItems) window.travelApp.customItems = {};
+            if (!window.travelApp.customItems[day]) window.travelApp.customItems[day] = [];
+            
+            const isDuplicate = window.travelApp.customItems[day].some(i => i.title === safeTitle);
+            if (!isDuplicate) {
+                const sheetDuplicate = window.travelApp.itineraryData[day]?.items.some(i => i.title === safeTitle);
+                if (!sheetDuplicate) {
+                    window.travelApp.customItems[day].push(itineraryItem);
+                    window.saveCustomItemsToCloud(window.travelApp.customItems);
+                    showToast(`已成功加入 ${day} 的行程！`);
+                } else { showToast(`這個景點已經在 ${day} 的表格行程裡囉！`); }
+            } else { showToast(`這個景點已經在 ${day} 的自訂行程裡囉！`); }
+            closeAddToDayModal();
+        }
+
+        window.removeCustomItemFromDay = function(day, title) {
+            if (window.travelApp.customItems && window.travelApp.customItems[day]) {
+                window.travelApp.customItems[day] = window.travelApp.customItems[day].filter(i => i.title !== title);
+                window.saveCustomItemsToCloud(window.travelApp.customItems);
+                if (window.travelApp.dayOrders && window.travelApp.dayOrders[day]) {
+                    window.travelApp.dayOrders[day] = window.travelApp.dayOrders[day].filter(t => t !== title);
+                    window.saveOrdersToCloud(window.travelApp.dayOrders);
+                }
+                renderDay(day); showToast("已從行程中移除");
+            }
+        };
+
+        window.encodeItem = (obj) => btoa(encodeURIComponent(JSON.stringify(obj)));
+        window.decodeItem = (b64) => JSON.parse(decodeURIComponent(atob(b64)));
+
+        window.addEventListener('load', () => {
+            lucide.createIcons();
+            initWeather(); initCurrency(); initTime();
+            loadItinerary(); loadExplore();
+        });
+
+        function initTime() {
+            const update = () => { const now = new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Bangkok"})); document.getElementById('localTime').innerText = now.toTimeString().substring(0, 5); };
+            update(); setInterval(update, 60000);
+        }
+
+        async function initWeather() {
+            try {
+                const res = await fetch("https://api.open-meteo.com/v1/forecast?latitude=21.0285&longitude=105.8542&current_weather=true&daily=weathercode,temperature_2m_max,temperature_2m_min&timezone=Asia%2FBangkok");
+                const data = await res.json();
+                document.getElementById("headerTemp").innerText = `${Math.round(data.current_weather.temperature)}°C`;
+                const weeklyContainer = document.getElementById("weeklyWeather");
+                const days = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+                let forecastHtml = "";
+                data.daily.time.forEach((dateStr, i) => {
+                    const date = new Date(dateStr);
+                    forecastHtml += `
+                        <div class="flex-none w-24 bg-white/60 backdrop-blur-md p-5 md:p-6 rounded-[24px] md:rounded-[28px] shadow-[0_4px_16px_rgba(0,0,0,0.03)] flex flex-col items-center gap-2 md:gap-3 border border-white">
+                            <span class="magazine-label text-[8px] md:text-[9px] opacity-50">${i === 0 ? "TODAY" : days[date.getDay()]}</span>
+                            <div class="text-3xl drop-shadow-sm">${getWeatherEmoji(data.daily.weathercode[i])}</div>
+                            <div class="flex flex-col items-center">
+                                <span class="text-base font-black text-neutral-800">${Math.round(data.daily.temperature_2m_max[i])}°</span>
+                                <span class="text-[10px] font-bold text-neutral-400">${Math.round(data.daily.temperature_2m_min[i])}°</span>
+                            </div>
+                        </div>`;
+                });
+                weeklyContainer.innerHTML = forecastHtml;
+            } catch (e) { }
+        }
+
+        function getWeatherEmoji(code) {
+            if (code === 0) return "☀️"; if (code <= 3) return "🌤️"; if (code <= 48) return "☁️"; if (code <= 67) return "🌧️"; return "🌦️";
+        }
+
+        async function initCurrency() {
+            try {
+                const res = await fetch("https://open.er-api.com/v6/latest/VND");
+                const data = await res.json();
+                window.travelApp.exchangeRate = data.rates.TWD;
+                document.getElementById("rateText").innerText = `${(1000 * window.travelApp.exchangeRate).toFixed(1)} TWD`;
+            } catch (e) { }
+        }
+
+        function calcToTwd() { const vnd = document.getElementById("vndInput").value; document.getElementById("twdInput").value = vnd ? (vnd * 1000 * window.travelApp.exchangeRate).toFixed(0) : ""; }
+        function calcToVnd() { const twd = document.getElementById("twdInput").value; document.getElementById("vndInput").value = twd ? ((twd / window.travelApp.exchangeRate) / 1000).toFixed(0) : ""; }
+        function clearConverter() { document.getElementById("vndInput").value = ""; document.getElementById("twdInput").value = ""; }
+
+        window.refreshData = async function() {
+            showToast("正在同步最新資料...");
+            const icon = document.getElementById("refreshIcon");
+            if (icon) icon.classList.add("animate-spin");
+            
+            await Promise.all([ loadItinerary(), loadExplore() ]);
+            if (window.myMap && document.getElementById('mapTab') && !document.getElementById('mapTab').classList.contains('hidden')) {
+                initOrUpdateMap();
+            }
+            
+            if (icon) icon.classList.remove("animate-spin");
+            showToast("資料已更新！✨");
+        };
+
+        async function fetchSheet(sheetName) {
+            try {
+                const cb = Math.random().toString(36).substring(7);
+                const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json&sheet=${encodeURIComponent(sheetName)}&cb=${cb}`;
+                const res = await fetch(url); const text = await res.text();
+                if (text.trim().startsWith('<')) throw new Error("Permission Denied");
+                const startIdx = text.indexOf('{'); const endIdx = text.lastIndexOf('}');
+                if (startIdx !== -1 && endIdx !== -1) {
+                    const jsonString = text.substring(startIdx, endIdx + 1);
+                    const json = JSON.parse(jsonString);
+                    if (json && json.table && json.table.rows) return json.table.rows;
+                }
+                return null;
+            } catch (e) { throw e; }
+        }
+
+        function getDefaultImage(type) {
+            const t = (type || "").toLowerCase();
+            if (t.includes('咖啡') || t.includes('cafe')) return 'https://images.unsplash.com/photo-1497935586351-b67a49e012bf?q=80&w=400&auto=format&fit=crop';
+            if (t.includes('餐廳') || t.includes('美食') || t.includes('food')) return 'https://images.unsplash.com/photo-1583337130417-3346a1be7dee?q=80&w=400&auto=format&fit=crop';
+            if (t.includes('住宿') || t.includes('hotel') || t.includes('stay')) return 'https://images.unsplash.com/photo-1551882547-ff40c0d1398c?q=80&w=800&auto=format&fit=crop';
+            if (t.includes('購物') || t.includes('market') || t.includes('shopping')) return 'https://images.unsplash.com/photo-1518063319789-7217e6706b04?q=80&w=400&auto=format&fit=crop';
+            return 'https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?q=80&w=400&auto=format&fit=crop';
+        }
+
+        function getCategoryStyle(type) {
+            const t = (type || "").toLowerCase();
+            if (t.includes('咖啡') || t.includes('cafe') || t.includes('甜點')) return 'bg-amber-50 text-amber-600 border-amber-200';
+            if (t.includes('餐廳') || t.includes('美食') || t.includes('food')) return 'bg-rose-50 text-rose-600 border-rose-200';
+            if (t.includes('住宿') || t.includes('hotel') || t.includes('stay')) return 'bg-indigo-50 text-indigo-600 border-indigo-200';
+            if (t.includes('購物') || t.includes('market') || t.includes('shopping')) return 'bg-fuchsia-50 text-fuchsia-600 border-fuchsia-200';
+            if (t.includes('交通') || t.includes('機場') || t.includes('車')) return 'bg-sky-50 text-sky-600 border-sky-200';
+            return 'bg-neutral-50 text-neutral-600 border-neutral-200';
+        }
+
+        function getDirectImageUrl(url, defaultType) {
+            if (!url) return getDefaultImage(defaultType);
+            let strUrl = String(url).trim();
+            if (strUrl.startsWith('data:image')) return getDefaultImage(defaultType);
+            const imgMatch = strUrl.match(/IMAGE\(\s*['"]?(https?[^'"\)]+)['"]?\s*\)/i);
+            if (imgMatch && imgMatch[1]) strUrl = imgMatch[1].trim();
+            const driveMatch = strUrl.match(/(?:file\/d\/|open\?id=|uc\?.*id=|id=)([a-zA-Z0-9_-]{25,})/);
+            if (driveMatch && driveMatch[1]) return `https://lh3.googleusercontent.com/d/${driveMatch[1]}`;
+            if (strUrl.startsWith('http')) return strUrl;
+            return getDefaultImage(defaultType);
+        }
+
+        async function loadItinerary() {
+            try {
+                let rows = null;
+                try { rows = await fetchSheet("Itenerary"); } catch(e) {}
+                if (!rows) try { rows = await fetchSheet("Itinerary"); } catch(e) {}
+                if (!rows) try { rows = await fetchSheet("行程表"); } catch(e) {}
+                if (!rows) try { rows = await fetchSheet("Day Plan"); } catch(e) {}
+
+                if (!rows || rows.length === 0) {
+                    document.getElementById("timeline").innerHTML = `<div class="py-12 text-center text-neutral-400 font-bold bg-white rounded-3xl border border-black/5 shadow-sm">找不到行程資料</div>`;
+                    return;
+                }
+
+                const rawData = {};
+                let lastDayKey = "Day 1";
+
+                rows.forEach((r, idx) => {
+                    if (!r || !r.c) return; 
+                    
+                    const getValRaw = (index) => {
+                        if (!r.c || index >= r.c.length || !r.c[index]) return "";
+                        return String(r.c[index].v || "").trim();
+                    };
+                    const getVal = (index) => {
+                        if (!r.c || index >= r.c.length || !r.c[index]) return "";
+                        return String(r.c[index].f || r.c[index].v || "").trim();
+                    };
+
+                    let dayKey = getVal(0); 
+                    if (idx === 0 && (!dayKey || dayKey.toLowerCase().includes("day") || dayKey.includes("天數") || dayKey.includes("日期"))) return;
+
+                    if (dayKey === "天數" || dayKey === "Category") return;
+
+                    if (dayKey) { lastDayKey = dayKey; } else { dayKey = lastDayKey; }
+                    if (!dayKey) return; 
+                    if (!rawData[dayKey]) rawData[dayKey] = { items: [], accommodation: null };
+
+                    const type = getValRaw(2) || "活動";      
+                    const title = getValRaw(4) || "未知景點"; 
+                    
+                    let rawImg = getVal(8); 
+                    if (!rawImg || !rawImg.startsWith('http')) {
+                        for (let i = 0; i < r.c.length; i++) {
+                            let val = getVal(i);
+                            if ((val.startsWith('http') || val.startsWith('=IMAGE')) && !val.includes('maps.google')) {
+                                rawImg = val; break; 
+                            }
+                        }
+                    }
+
+                    const itemObj = {
+                        time: getVal(1) || "Anytime",      
+                        type: type,                        
+                        area: getValRaw(3),                
+                        title: title,                      
+                        note: getValRaw(5),                
+                        address: getValRaw(6),             
+                        phone: getVal(7),                  
+                        image: getDirectImageUrl(rawImg, type), 
+                        openTime: getVal(9),               
+                        rating: getVal(10),                
+                        map: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(title + " Vietnam")}`
+                    };
+
+                    if (type.includes("住宿") || type.toLowerCase().includes("hotel")) {
+                        rawData[dayKey].accommodation = itemObj;
+                    } else {
+                        rawData[dayKey].items.push(itemObj);
+                    }
+                });
+                
+                window.travelApp.itineraryData = rawData;
+                const days = Object.keys(rawData).sort();
+                if (days.length > 0) { renderDay(days[0]); } 
+                else { document.getElementById("timeline").innerHTML = `<div class="py-12 text-center text-neutral-400 font-bold bg-white rounded-3xl border border-black/5 shadow-sm">表格內無有效行程資料</div>`; }
+            } catch(e) {
+                console.error("行程載入錯誤", e);
+                document.getElementById("timeline").innerHTML = `<div class="py-12 text-center text-red-400 font-bold bg-white rounded-3xl border border-red-100 shadow-sm">讀取錯誤，請確認表格權限</div>`;
+                lucide.createIcons();
+            }
+        }
+
+        function renderDay(day) {
+            currentDay = day;
+            const days = Object.keys(window.travelApp.itineraryData).sort();
+            document.getElementById("dayButtons").innerHTML = days.map(d => `
+                <button onclick="renderDay('${d}')" 
+                    class="flex-none px-6 md:px-8 py-3 md:py-3.5 rounded-full text-[11px] md:text-[12px] font-black tracking-[0.15em] transition-all duration-300 ${currentDay === d ? 'bg-neutral-900 text-white shadow-[0_8px_20px_rgba(0,0,0,0.15)] md:translate-y-[-2px]' : 'bg-white/80 backdrop-blur-sm text-neutral-400 hover:text-neutral-700 border border-black/5'}">
+                    ${d.toUpperCase()}
+                </button>
+            `).join("");
+            
+            const dayData = window.travelApp.itineraryData[day] || { items: [], accommodation: null };
+            let allItems = [...(dayData.items || [])];
+
+            if (window.travelApp.customItems && window.travelApp.customItems[day]) {
+                const sheetTitles = new Set(allItems.map(i => i.title));
+                const uniqueCustom = window.travelApp.customItems[day].filter(i => !sheetTitles.has(i.title));
+                allItems = allItems.concat(uniqueCustom);
+            }
+
+            const acc = dayData.accommodation;
+
+            if (window.travelApp.dayOrders && window.travelApp.dayOrders[day]) {
+                const orderMap = new Map(window.travelApp.dayOrders[day].map((title, i) => [title, i]));
+                allItems.sort((a, b) => {
+                    const idxA = orderMap.has(a.title) ? orderMap.get(a.title) : 999;
+                    const idxB = orderMap.has(b.title) ? orderMap.get(b.title) : 999;
+                    return idxA - idxB;
+                });
+            }
+
+            let html = "";
+
+            if (acc) {
+                const b64Acc = window.encodeItem(acc);
+                const safeTitle = acc.title || '住宿名稱';
+                
+                html += `
+                <div class="mb-10 md:mb-12 content-card bg-[#f8fafe] text-neutral-800 border border-indigo-50 overflow-hidden animate-in fade-in duration-500">
+                    <div class="h-64 md:h-80 w-full relative bg-neutral-800">
+                        <img src="${acc.image}" alt="${safeTitle.replace(/"/g, '&quot;')}" class="w-full h-full object-cover" onerror="this.onerror=null; this.src='${getDefaultImage('hotel')}';">
+                        <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
+                        <div class="absolute bottom-6 md:bottom-8 left-6 md:left-8 pr-6 md:pr-8 text-white">
+                            <div class="flex items-center gap-2.5 mb-3">
+                                <div class="w-2 h-2 rounded-full bg-[var(--tag-orange)] shadow-[0_0_12px_var(--tag-orange)]"></div>
+                                <span class="text-[10px] md:text-[12px] font-black tracking-[0.25em] text-neutral-200 uppercase drop-shadow-md">STAY // ACCOMMODATION</span>
+                            </div>
+                            <h4 class="text-4xl md:text-5xl font-black magazine-title italic leading-tight drop-shadow-lg">${safeTitle}</h4>
+                        </div>
+                    </div>
+                    
+                    <div class="p-6 md:p-8 relative z-10 flex flex-col md:flex-row md:justify-between md:items-end gap-8">
+                        <div class="space-y-4 md:space-y-5 text-[14px] font-medium text-neutral-600 md:max-w-lg">
+                            ${acc.address ? `<div class="flex items-start gap-4"><i data-lucide="map-pin" class="w-5 h-5 md:w-6 md:h-6 mt-0.5 text-[var(--tag-orange)] flex-shrink-0"></i><span class="leading-relaxed">${acc.address}</span></div>` : ''}
+                            ${acc.openTime ? `<div class="flex items-center gap-4"><i data-lucide="clock" class="w-5 h-5 md:w-6 md:h-6 text-[var(--tag-orange)] flex-shrink-0"></i><span>${acc.openTime}</span></div>` : ''}
+                            ${acc.rating ? `<div class="flex items-center gap-4"><i data-lucide="star" class="w-5 h-5 md:w-6 md:h-6 text-amber-500 flex-shrink-0 fill-current"></i><span>${acc.rating}</span></div>` : ''}
+                            ${acc.phone ? `<div class="flex items-center gap-4"><i data-lucide="phone" class="w-5 h-5 md:w-6 md:h-6 text-[var(--tag-orange)] flex-shrink-0"></i><span>${acc.phone}</span></div>` : ''}
+                        </div>
+                        
+                        <div class="flex gap-3 md:gap-4 md:w-auto w-full">
+                            <button onclick="getAiTips('${b64Acc}')" class="flex-[1.5] md:px-8 py-4 bg-gradient-to-r from-orange-500 to-rose-500 text-white rounded-2xl text-[11px] font-black tracking-widest uppercase transition-all flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(241,90,36,0.25)] hover:shadow-[0_12px_24px_rgba(241,90,36,0.35)] active:scale-95">
+                                <i data-lucide="sparkles" class="w-4 h-4"></i> AI Tips
+                            </button>
+                            <a href="${acc.map}" target="_blank" class="flex-1 md:px-8 py-4 bg-white border border-black/5 text-neutral-700 rounded-2xl text-[11px] font-black tracking-widest uppercase transition-all flex items-center justify-center gap-2 shadow-[0_4px_12px_rgba(0,0,0,0.03)] hover:shadow-[0_8px_16px_rgba(0,0,0,0.06)] active:scale-95">
+                                <i data-lucide="navigation" class="w-4 h-4"></i> Map
+                            </a>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="flex items-center gap-4 mb-8 md:mb-10 px-4 opacity-30 max-w-lg mx-auto">
+                    <div class="h-px bg-black flex-1"></div>
+                    <span class="text-[10px] md:text-[11px] font-black tracking-[0.2em] text-black uppercase whitespace-nowrap">Daily Itinerary</span>
+                    <div class="h-px bg-black flex-1"></div>
+                </div>
+                `;
+            }
+
+            if (allItems.length === 0 && !acc) {
+                html += `<div class="py-16 text-center text-neutral-400 bg-white rounded-3xl border border-black/5 shadow-sm">這天尚未安排行程</div>`;
+            }
+
+            html += allItems.map((item, idx) => {
+                const b64Item = window.encodeItem(item);
+                const safeTitle = item.title || item.name || '未命名景點';
+                const safeNote = item.note || '';
+                
+                const isVisited = window.travelApp.visited.some(v => (v.name || v.title) === safeTitle);
+                const personalNoteVal = window.travelApp.personalNotes && window.travelApp.personalNotes[safeTitle] ? window.travelApp.personalNotes[safeTitle] : "";
+                const isCustomItem = window.travelApp.customItems && window.travelApp.customItems[day] && window.travelApp.customItems[day].some(i => i.title === safeTitle);
+
+                return `
+                <div class="content-card overflow-hidden border border-black/5 animate-in slide-in-from-bottom-4 duration-500 mb-6 md:mb-8 bg-white hover:bg-[#fafaf9]"
+                     id="card-${day}-${idx}"
+                     draggable="true" 
+                     ondragstart="handleDragStart(event, ${idx})" 
+                     ondragover="handleDragOver(event)" 
+                     ondragenter="handleDragEnter(event)" 
+                     ondragleave="handleDragLeave(event)" 
+                     ondrop="handleDrop(event, ${idx}, '${day}')" 
+                     ondragend="this.removeAttribute('draggable'); this.classList.remove('opacity-40');"
+                     style="animation-delay: ${idx * 100}ms">
+                     
+                    <div class="flex p-5 md:p-6 gap-4 md:gap-6 items-stretch">
+                        
+                        <div class="flex items-center justify-center text-neutral-300 hover:text-[var(--tag-orange)] transition-colors touch-none cursor-grab active:cursor-grabbing pr-2" title="按住拖曳以排序"
+                             onmousedown="this.closest('.content-card').setAttribute('draggable', 'true')"
+                             onmouseup="this.closest('.content-card').removeAttribute('draggable')"
+                             onmouseleave="this.closest('.content-card').removeAttribute('draggable')"
+                             ontouchstart="this.closest('.content-card').setAttribute('draggable', 'true')"
+                             ontouchend="this.closest('.content-card').removeAttribute('draggable')">
+                            <i data-lucide="grip-vertical" class="w-6 h-6 pointer-events-none"></i>
+                        </div>
+                        
+                        <div class="w-28 h-28 md:w-40 md:h-40 rounded-[20px] md:rounded-[28px] overflow-hidden flex-shrink-0 relative bg-neutral-100 shadow-[inset_0_2px_8px_rgba(0,0,0,0.05)] mt-1">
+                            <img src="${item.image || getDefaultImage(item.type)}" alt="${safeTitle.replace(/"/g, '&quot;')}" class="w-full h-full object-cover" onerror="this.onerror=null; this.src='${getDefaultImage(item.type)}';">
+                        </div>
+                        
+                        <div class="flex-1 min-w-0 flex flex-col justify-between pt-1 pb-1">
+                            
+                            <div class="flex items-center gap-2 mb-3">
+                                <span class="text-[10px] md:text-[11px] font-black ${getCategoryStyle(item.type)} px-2.5 py-1 rounded-md tracking-widest uppercase shadow-sm">${item.type || '探索'}</span>
+                                <span class="text-[10px] md:text-[11px] font-bold text-neutral-600 border border-neutral-200 px-2.5 py-1 rounded-md tracking-widest uppercase bg-neutral-50">${item.area || 'Other'}</span>
+                                ${isCustomItem ? `<span class="text-[9px] font-black bg-purple-100 text-purple-600 px-2.5 py-1 rounded-md tracking-widest uppercase">自訂</span>` : ''}
+                            </div>
+                            
+                            <div class="flex flex-col xl:flex-row justify-between items-start gap-3 mb-3">
+                                <h4 class="text-2xl md:text-3xl font-black text-neutral-900 break-words leading-tight flex-1 mt-0.5">${safeTitle}</h4>
+                                
+                                ${(item.openTime || item.rating) ? `
+                                <div class="flex flex-col text-[12px] md:text-[13px] text-neutral-600 gap-2 flex-shrink-0 w-full xl:w-auto bg-neutral-50 px-4 py-2.5 rounded-xl border border-black/5 mt-2 xl:mt-0">
+                                    ${item.openTime ? `<div class="flex justify-between items-center gap-5"><span class="font-bold text-neutral-400 whitespace-nowrap">營業時間: </span><span class="font-bold text-neutral-700 text-right">${item.openTime}</span></div>` : ''}
+                                    ${item.rating ? `<div class="flex justify-between items-center gap-5"><span class="font-bold text-neutral-400 whitespace-nowrap">Google評分: </span><span class="font-bold text-amber-500 flex items-center gap-1"><i data-lucide="star" class="w-4 h-4 fill-current"></i>${item.rating}</span></div>` : ''}
+                                </div>
+                                ` : ''}
+                            </div>
+                            
+                            ${safeNote ? `
+                            <div class="mb-4 bg-orange-50/50 p-3 rounded-xl border-l-4 border-[var(--tag-orange)]">
+                                <p class="text-[12px] md:text-[14px] text-neutral-600 break-words leading-relaxed"><span class="font-bold text-[var(--tag-orange)] mr-1.5">備註: </span>${safeNote}</p>
+                            </div>
+                            ` : ''}
+                            
+                            <div class="mt-auto pt-2">
+                                <input type="text" placeholder="加入個人備註..." value="${personalNoteVal.replace(/"/g, '&quot;')}" data-key="${safeTitle.replace(/"/g, '&quot;')}" 
+                                       onmousedown="event.stopPropagation();" 
+                                       ontouchstart="event.stopPropagation();" 
+                                       onchange="savePersonalNote(this.dataset.key, this.value)" 
+                                       class="w-full bg-white border border-neutral-200 rounded-xl px-4 py-3 text-[12px] md:text-sm font-medium outline-none focus:border-[var(--tag-orange)] focus:ring-2 focus:ring-orange-100 transition-all text-neutral-700 placeholder-neutral-400 shadow-[inset_0_2px_4px_rgba(0,0,0,0.02)]">
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="flex border-t border-black/5 bg-neutral-50/80">
+                        <button onclick="getAiTips('${b64Item}')" class="flex-[1.5] md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase text-[var(--tag-orange)] hover:bg-orange-50 transition-colors">
+                            <i data-lucide="sparkles" class="w-4 h-4 md:w-5 md:h-5"></i> AI Tips
+                        </button>
+                        <div class="w-px bg-black/5"></div>
+                        <a href="${item.map}" target="_blank" class="flex-1 md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase text-neutral-600 hover:bg-neutral-100 transition-colors">
+                            <i data-lucide="map-pin" class="w-4 h-4 md:w-5 md:h-5"></i> Map
+                        </a>
+                        <div class="w-px bg-black/5"></div>
+                        <button onclick="toggleVisitedFromItineraryB64('${b64Item}')" class="flex-1 md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase transition-colors ${isVisited ? 'bg-emerald-500 text-white shadow-inner' : 'text-neutral-600 hover:bg-neutral-100'}">
+                            <i data-lucide="check" class="w-4 h-4 md:w-5 md:h-5 ${isVisited ? 'stroke-[3px]' : ''}"></i> Visited
+                        </button>
+                        ${isCustomItem ? `
+                        <div class="w-px bg-black/5"></div>
+                        <button data-key="${safeTitle.replace(/"/g, '&quot;')}" onclick="removeCustomItemFromDay('${day}', this.dataset.key)" class="flex-[0.5] md:py-5 py-4 flex items-center justify-center text-red-500 hover:bg-red-50 transition-colors" title="移除此自訂景點">
+                            <i data-lucide="trash-2" class="w-4 h-4 md:w-5 md:h-5"></i>
+                        </button>
+                        ` : ''}
+                    </div>
+                </div>
+                `;
+            }).join("");
+
+            document.getElementById("timeline").innerHTML = html;
+            lucide.createIcons();
+        }
+
+        window.draggedItemIdx = null;
+        window.handleDragStart = function(e, idx) {
+            window.draggedItemIdx = idx;
+            e.dataTransfer.effectAllowed = 'move';
+            setTimeout(() => e.target.classList.add('opacity-40'), 0);
+        };
+        window.handleDragOver = function(e) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+        };
+        window.handleDragEnter = function(e) {
+            e.preventDefault();
+            e.currentTarget.classList.add('border-dashed', 'border-[var(--tag-orange)]', 'border-2', 'bg-orange-50/30');
+        };
+        window.handleDragLeave = function(e) {
+            e.currentTarget.classList.remove('border-dashed', 'border-[var(--tag-orange)]', 'border-2', 'bg-orange-50/30');
+        };
+        window.handleDrop = function(e, targetIdx, day) {
+            e.preventDefault();
+            e.currentTarget.classList.remove('border-dashed', 'border-[var(--tag-orange)]', 'border-2', 'bg-orange-50/30');
+            
+            if (window.draggedItemIdx === null || window.draggedItemIdx === targetIdx) return;
+            
+            const dayData = window.travelApp.itineraryData[day] || { items: [] };
+            let items = [...(dayData.items || [])];
+            
+            if (window.travelApp.customItems && window.travelApp.customItems[day]) {
+                const sheetTitles = new Set(items.map(i => i.title));
+                items = items.concat(window.travelApp.customItems[day].filter(i => !sheetTitles.has(i.title)));
+            }
+
+            if (window.travelApp.dayOrders && window.travelApp.dayOrders[day]) {
+                const orderMap = new Map(window.travelApp.dayOrders[day].map((title, i) => [title, i]));
+                items.sort((a, b) => {
+                    const idxA = orderMap.has(a.title) ? orderMap.get(a.title) : 999;
+                    const idxB = orderMap.has(b.title) ? orderMap.get(b.title) : 999;
+                    return idxA - idxB;
+                });
+            }
+
+            const [moved] = items.splice(window.draggedItemIdx, 1);
+            items.splice(targetIdx, 0, moved);
+            
+            if (!window.travelApp.dayOrders) window.travelApp.dayOrders = {};
+            window.travelApp.dayOrders[day] = items.map(i => i.title);
+            window.saveOrdersToCloud(window.travelApp.dayOrders);
+            
+            renderDay(day);
+        };
+
+        window.savePersonalNote = function(titleKey, text) {
+            if (!window.travelApp.personalNotes) window.travelApp.personalNotes = {};
+            window.travelApp.personalNotes[titleKey] = text;
+            window.savePersonalNotesToCloud(window.travelApp.personalNotes);
+        };
+
+        window.toggleVisitedFromItineraryB64 = function(b64Str) {
+            try {
+                const item = window.decodeItem(b64Str);
+                window.toggleVisitedB64(window.encodeItem({ 
+                    name: item.title, area: item.area, category: item.type, map: item.map, note: item.note 
+                }));
+                if (currentDay) renderDay(currentDay);
+            } catch(e) { console.error("Toggle Visited Item 解析失敗", e); }
+        };
+
+        async function loadExplore() {
+            try {
+                let rows = null;
+                try { rows = await fetchSheet("visit List"); } catch(e) {}
+                if (!rows) try { rows = await fetchSheet("Visit List"); } catch(e) {}
+                if (!rows) return;
+
+                window.travelApp.exploreData = [];
+
+                rows.forEach((r, idx) => {
+                    if (!r || !r.c) return;
+                    if (idx === 0) return; 
+                    
+                    const getValRaw = (index) => {
+                        if (!r.c || index >= r.c.length || !r.c[index]) return "";
+                        return String(r.c[index].v || "").trim();
+                    };
+                    const getVal = (index) => {
+                        if (!r.c || index >= r.c.length || !r.c[index]) return "";
+                        return String(r.c[index].f || r.c[index].v || "").trim();
+                    };
+                    
+                    const name = getValRaw(2); 
+                    if (!name) return;
+
+                    let rawImg = getVal(8); 
+                    if (!rawImg || !rawImg.startsWith('http')) {
+                        for (let i = 0; i < r.c.length; i++) {
+                            let val = getVal(i);
+                            if ((val.startsWith('http') || val.startsWith('=IMAGE')) && !val.includes('maps.google')) {
+                                rawImg = val; break; 
+                            }
+                        }
+                    }
+
+                    const cat = getValRaw(0) || "其他"; 
+
+                    window.travelApp.exploreData.push({
+                        category: cat, 
+                        area: getValRaw(1) || "Other", 
+                        name: String(name),
+                        title: String(name), 
+                        openTime: getVal(3),           
+                        note: getValRaw(5),            
+                        rating: getVal(10),            
+                        image: getDirectImageUrl(rawImg, cat),
+                        map: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + " " + (getValRaw(1) || "Other") + " Vietnam")}`
+                    });
+                });
+                initFilters();
+                renderExplore();
+            } catch(e) { console.error("探索載入錯誤", e); }
+        }
+
+        function initFilters() {
+            const cats = [...new Set(window.travelApp.exploreData.map(i => i.category))].filter(Boolean);
+            const areas = [...new Set(window.travelApp.exploreData.map(i => i.area))].filter(Boolean);
+            document.getElementById("categoryFilter").innerHTML = "<option value=''>TYPE: ALL</option><option value='visited'>✓ 已去過景點</option>" + cats.map(c => `<option>${c}</option>`).join("");
+            document.getElementById("areaFilter").innerHTML = "<option value=''>AREA: ALL</option>" + areas.map(a => `<option>${a}</option>`).join("");
+            document.getElementById("categoryFilter").onchange = renderExplore;
+            document.getElementById("areaFilter").onchange = renderExplore;
+        }
+
+        function renderExplore() {
+            const cat = document.getElementById("categoryFilter").value;
+            const area = document.getElementById("areaFilter").value;
+            
+            let filtered = window.travelApp.exploreData;
+            
+            if (cat === 'visited') {
+                filtered = filtered.filter(i => window.travelApp.visited.some(v => (v.name || v.title) === (i.name || i.title)));
+                if (area) filtered = filtered.filter(i => i.area === area);
+            } else {
+                filtered = filtered.filter(i => (!cat || i.category === cat) && (!area || i.area === area));
+            }
+
+            document.getElementById("exploreList").innerHTML = filtered.map((i, idx) => card(i, 'explore', idx)).join("");
+            lucide.createIcons();
+        }
+
+        function card(item, type = 'explore', idx = 0) {
+            const safeTitle = item.name || item.title || '未知景點';
+            const safeNote = item.note || '';
+            const isFav = window.travelApp.favorites.some(f => (f.name || f.title) === safeTitle);
+            const isVisited = window.travelApp.visited.some(v => (v.name || v.title) === safeTitle);
+            const b64Item = window.encodeItem(item);
+            
+            const personalNoteVal = window.travelApp.personalNotes && window.travelApp.personalNotes[safeTitle] ? window.travelApp.personalNotes[safeTitle] : "";
+
+            return `
+            <div class="content-card overflow-hidden border border-black/5 animate-in slide-in-from-bottom-4 duration-500 hover:shadow-lg transition-shadow mb-5 md:mb-6 bg-white hover:bg-[#fafaf9]" style="animation-delay: ${(idx % 10) * 100}ms">
+                
+                <div class="flex p-4 md:p-6 gap-4 md:gap-6 items-stretch">
+                    <div class="w-28 h-28 md:w-40 md:h-40 rounded-[20px] md:rounded-[28px] overflow-hidden flex-shrink-0 relative bg-neutral-100 shadow-[inset_0_2px_8px_rgba(0,0,0,0.05)] mt-1">
+                        <img src="${item.image || getDefaultImage(item.category || item.type)}" alt="${safeTitle.replace(/"/g, '&quot;')}" class="w-full h-full object-cover" onerror="this.onerror=null; this.src='${getDefaultImage(item.category || item.type)}';">
+                    </div>
+                    
+                    <div class="flex-1 min-w-0 flex flex-col justify-between pt-1 pb-1">
+                        
+                        <div class="flex items-center gap-2 mb-3">
+                            <span class="text-[10px] md:text-[11px] font-black ${getCategoryStyle(item.category || item.type)} px-2.5 py-1 rounded-md tracking-widest uppercase shadow-sm">${item.category || item.type || '探索'}</span>
+                            <span class="text-[10px] md:text-[11px] font-bold text-neutral-600 border border-neutral-200 px-2.5 py-1 rounded-md tracking-widest uppercase bg-neutral-50">${item.area || 'Other'}</span>
+                        </div>
+                        
+                        <div class="flex flex-col xl:flex-row justify-between items-start gap-3 mb-3">
+                            <h4 class="text-2xl md:text-3xl font-black text-neutral-900 break-words leading-tight flex-1 mt-0.5">${safeTitle}</h4>
+                            
+                            ${(item.openTime || item.rating) ? `
+                            <div class="flex flex-col text-[12px] md:text-[13px] text-neutral-600 gap-2 flex-shrink-0 w-full xl:w-auto bg-neutral-50 px-4 py-2.5 rounded-xl border border-black/5 mt-2 xl:mt-0">
+                                ${item.openTime ? `<div class="flex justify-between items-center gap-5"><span class="font-bold text-neutral-400 whitespace-nowrap">營業時間: </span><span class="font-bold text-neutral-700 text-right">${item.openTime}</span></div>` : ''}
+                                ${item.rating ? `<div class="flex justify-between items-center gap-5"><span class="font-bold text-neutral-400 whitespace-nowrap">Google評分: </span><span class="font-bold text-amber-500 flex items-center gap-1"><i data-lucide="star" class="w-4 h-4 fill-current"></i>${item.rating}</span></div>` : ''}
+                            </div>
+                            ` : ''}
+                        </div>
+                        
+                        ${safeNote ? `
+                        <div class="mb-4 bg-orange-50/50 p-3 rounded-xl border-l-4 border-[var(--tag-orange)]">
+                            <p class="text-[12px] md:text-[14px] text-neutral-600 break-words leading-relaxed"><span class="font-bold text-[var(--tag-orange)] mr-1.5">備註: </span>${safeNote}</p>
+                        </div>
+                        ` : ''}
+                        
+                        <div class="flex-1"></div>
+                        
+                        <div class="mt-2 pt-2">
+                            <input type="text" placeholder="加入個人備註..." value="${personalNoteVal.replace(/"/g, '&quot;')}" data-key="${safeTitle.replace(/"/g, '&quot;')}" onchange="savePersonalNote(this.dataset.key, this.value)" class="w-full bg-white border border-neutral-200 rounded-xl px-4 py-3 text-[12px] md:text-sm font-medium outline-none focus:border-[var(--tag-orange)] focus:ring-2 focus:ring-orange-100 transition-all text-neutral-700 placeholder-neutral-400 shadow-[inset_0_2px_4px_rgba(0,0,0,0.02)]">
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="flex border-t border-black/5 bg-neutral-50/80">
+                    <button onclick="getAiTips('${b64Item}')" class="flex-[1.5] md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase text-[var(--tag-orange)] hover:bg-orange-50 transition-colors">
+                        <i data-lucide="sparkles" class="w-4 h-4 md:w-5 md:h-5"></i> AI Tips
+                    </button>
+                    <div class="w-px bg-black/5"></div>
+                    <a href="${item.map}" target="_blank" class="flex-1 md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase text-neutral-600 hover:bg-neutral-100 transition-colors">
+                        <i data-lucide="map-pin" class="w-4 h-4 md:w-5 md:h-5"></i> Map
+                    </a>
+                    <div class="w-px bg-black/5"></div>
+                    ${type === 'explore' ? `
+                    <button onclick="toggleVisitedB64('${b64Item}')" class="flex-1 md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase transition-colors ${isVisited ? 'bg-emerald-500 text-white shadow-inner' : 'text-neutral-600 hover:bg-neutral-100'}">
+                        <i data-lucide="check" class="w-4 h-4 md:w-5 md:h-5 ${isVisited ? 'stroke-[3px]' : ''}"></i> Visited
+                    </button>
+                    <button onclick="openAddToDayModal('${b64Item}')" class="flex-[1.2] flex items-center justify-center gap-2 py-4 md:py-5 bg-neutral-900 text-white text-[10px] md:text-[12px] font-black tracking-widest uppercase active:scale-95 transition-all hover:bg-black">
+                        <i data-lucide="calendar-plus" class="w-4 h-4 md:w-5 md:h-5"></i> Plan
+                    </button>
+                    ` : `
+                    <button onclick="toggleFavB64('${b64Item}')" class="flex-1 md:py-5 py-4 flex items-center justify-center gap-2 text-[10px] md:text-[12px] font-black tracking-widest uppercase transition-colors ${isFav ? 'bg-[var(--tag-orange)] text-white shadow-inner' : 'text-neutral-600 hover:bg-neutral-100'}">
+                        <i data-lucide="heart" class="w-4 h-4 md:w-5 md:h-5 ${isFav ? 'fill-current' : ''}"></i> Save
+                    </button>
+                    `}
+                </div>
+            </div>`;
+        }
+
+        window.toggleFav = function(item) {
+            const itemName = item.name || item.title;
+            let favs = [...window.travelApp.favorites];
+            const index = favs.findIndex(f => (f.name || f.title) === itemName);
+            if (index > -1) { favs.splice(index, 1); } else { favs.push(item); }
+            window.travelApp.favorites = favs; 
+            window.saveFavoriteToCloud(favs);
+        }
+
+        window.toggleFavB64 = function(b64Str) {
+            try { 
+                window.toggleFav(window.decodeItem(b64Str)); 
+                if (document.getElementById('explore') && !document.getElementById('explore').classList.contains('hidden')) renderExplore();
+            } catch(e) { console.error(e); }
+        }
+
+        window.toggleFavFromItineraryB64 = function(b64Str) {
+            try {
+                const item = window.decodeItem(b64Str);
+                window.toggleFav({ name: item.title, area: item.area, category: item.type, map: item.map, note: item.note });
+            } catch(e) { console.error("Toggle Fav Item 解析失敗", e); }
+        }
+
+        window.toggleVisitedB64 = function(b64Str) {
+            try {
+                const item = window.decodeItem(b64Str);
+                const itemName = item.name || item.title;
+                let visited = [...window.travelApp.visited];
+                const index = visited.findIndex(v => (v.name || v.title) === itemName);
+                if (index > -1) { visited.splice(index, 1); } else { visited.push(item); }
+                window.travelApp.visited = visited; 
+                window.saveVisitedToCloud(visited);
+                if (document.getElementById('explore') && !document.getElementById('explore').classList.contains('hidden')) renderExplore();
+            } catch(e) { console.error("Toggle Visited 解析失敗", e); }
+        }
+
+        window.isSettlementVisible = false;
+
+        window.toggleSettlement = function() {
+            window.isSettlementVisible = !window.isSettlementVisible;
+            renderExpenses();
+        };
+
+        window.addExpense = function() {
+            const item = document.getElementById('expItem').value.trim();
+            const payer = document.getElementById('expPayer').value.trim();
+            let amount = Number(document.getElementById('expAmount').value);
+            const currency = document.getElementById('expCurrency').value;
+
+            if(!item || !payer || !amount) return; 
+            const rate = window.travelApp.exchangeRate || 0.0013;
+            if (currency === 'TWD') { amount = amount / rate; }
+
+            const newExp = { id: Date.now().toString(), item, payer, amount };
+            const exps = [...window.travelApp.expenses, newExp];
+            window.travelApp.expenses = exps;
+            window.saveExpensesToCloud(exps);
+
+            document.getElementById('expItem').value = '';
+            document.getElementById('expAmount').value = '';
+            renderExpenses();
+        };
+
+        window.deleteExpense = function(id) {
+            const exps = window.travelApp.expenses.filter(e => e.id !== id);
+            window.travelApp.expenses = exps;
+            window.saveExpensesToCloud(exps);
+            renderExpenses();
+        };
+
+        window.renderExpenses = function() {
+            const exps = window.travelApp.expenses || [];
+            const rate = window.travelApp.exchangeRate || 0.0013;
+            
+            const totals = {};
+            let grandTotal = 0;
+            exps.forEach(ex => {
+                const amt = Number(ex.amount);
+                totals[ex.payer] = (totals[ex.payer] || 0) + amt;
+                grandTotal += amt;
+            });
+            
+            const grandTotalTWD = grandTotal * rate;
+            const people = Object.keys(totals);
+            const perPerson = people.length > 0 ? grandTotal / people.length : 0;
+
+            const balances = {};
+            people.forEach(p => balances[p] = totals[p] - perPerson);
+
+            const debtors = [];
+            const creditors = [];
+            for (const [person, balance] of Object.entries(balances)) {
+                if (balance < -0.01) debtors.push({ person, amount: -balance });
+                else if (balance > 0.01) creditors.push({ person, amount: balance });
+            }
+            
+            debtors.sort((a,b) => b.amount - a.amount);
+            creditors.sort((a,b) => b.amount - a.amount);
+
+            const settlements = [];
+            let i = 0; let j = 0;
+            while(i < debtors.length && j < creditors.length) {
+                const debtor = debtors[i];
+                const creditor = creditors[j];
+                const amount = Math.min(debtor.amount, creditor.amount);
+                
+                settlements.push({ from: debtor.person, to: creditor.person, amount });
+                
+                debtor.amount -= amount;
+                creditor.amount -= amount;
+                
+                if(debtor.amount < 0.01) i++;
+                if(creditor.amount < 0.01) j++;
+            }
+
+            const summaryHtml = `
+                <div class="content-card p-6 md:p-10 bg-[#1a1a1a] text-white shadow-2xl relative overflow-hidden transition-all duration-300">
+                    <div class="absolute top-0 right-0 p-8 opacity-[0.03] pointer-events-none">
+                        <i data-lucide="calculator" class="w-32 h-32 md:w-56 md:h-56 transform rotate-12"></i>
+                    </div>
+                    <div class="relative z-10">
+                        <p class="text-[10px] md:text-[12px] font-black tracking-[0.25em] text-neutral-400 uppercase mb-4">Total Expenses</p>
+                        <div class="flex items-end gap-3 mb-2">
+                            <h4 class="text-5xl md:text-7xl font-black magazine-title italic leading-none drop-shadow-md">${Math.round(grandTotal).toLocaleString()}</h4>
+                            <span class="text-sm md:text-lg font-bold text-neutral-400 pb-2">VND</span>
+                        </div>
+                        <p class="text-[14px] md:text-[18px] font-bold text-neutral-300 mb-10">≈ NT$ ${Math.round(grandTotalTWD).toLocaleString()}</p>
+                        
+                        ${people.length > 0 ? `
+                        <button onclick="toggleSettlement()" class="w-full bg-[var(--tag-orange)] hover:bg-[#d94a1a] text-white py-4 md:py-5 rounded-2xl text-[11px] md:text-[13px] font-black tracking-widest uppercase active:scale-95 transition-all shadow-[0_8px_20px_rgba(241,90,36,0.3)]">
+                            ${window.isSettlementVisible ? '隱藏結算結果' : '結算 (Settle Up)'}
+                        </button>
+                        
+                        ${window.isSettlementVisible ? `
+                        <div class="space-y-5 border-t border-white/10 pt-8 mt-8 animate-in fade-in duration-500">
+                            <p class="text-[10px] md:text-[12px] font-black tracking-[0.25em] text-[var(--tag-orange)] uppercase mb-2">How to Settle Up (TWD)</p>
+                            ${settlements.length > 0 ? settlements.map(s => `
+                                <div class="flex items-center justify-between bg-white/5 p-5 md:p-6 rounded-2xl border border-white/5 shadow-inner">
+                                    <span class="font-bold text-white text-sm md:text-lg flex items-center">${s.from} <i data-lucide="arrow-right" class="w-4 h-4 md:w-5 md:h-5 mx-2 md:mx-3 text-neutral-500"></i> ${s.to}</span>
+                                    <div class="text-right">
+                                        <div class="font-black text-xl md:text-2xl text-[var(--tag-orange)] drop-shadow-sm">NT$ ${Math.round(s.amount * rate).toLocaleString()}</div>
+                                        <div class="text-[10px] md:text-[12px] font-medium text-neutral-500 mt-1">${Math.round(s.amount).toLocaleString()} VND</div>
+                                    </div>
+                                </div>
+                            `).join('') : '<p class="text-sm md:text-base text-neutral-400 text-center py-8 bg-white/5 rounded-2xl border border-white/5">目前帳目平衡，無須分帳 🎉</p>'}
+                            
+                            <div class="mt-8 pt-8 border-t border-white/10">
+                                <p class="text-[10px] md:text-[12px] font-black tracking-[0.25em] text-neutral-400 uppercase mb-6">Individual Paid (Avg: NT$ ${Math.round(perPerson * rate).toLocaleString()})</p>
+                                ${people.map(p => `
+                                    <div class="flex justify-between items-center mb-4 text-neutral-300">
+                                        <span class="font-medium text-sm md:text-base">${p} 已付</span>
+                                        <div class="text-right">
+                                            <span class="font-black text-white text-base md:text-lg">NT$ ${Math.round(totals[p] * rate).toLocaleString()}</span>
+                                            <div class="text-[9px] md:text-[11px] text-neutral-500 mt-0.5">${Math.round(totals[p]).toLocaleString()} VND</div>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                        ` : ''}
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+            document.getElementById('expenseSummary').innerHTML = summaryHtml;
+
+            const listHtml = exps.slice().reverse().map((ex, idx) => `
+                <div class="content-card p-6 md:p-8 border border-black/5 flex justify-between items-center animate-in slide-in-from-bottom-2 duration-300 hover:shadow-lg transition-all mb-4" style="animation-delay: ${(idx % 10) * 30}ms">
+                    <div class="flex-1 pr-6">
+                        <p class="magazine-label text-[8px] md:text-[10px] mb-2 opacity-60 flex items-center gap-1.5"><i data-lucide="user" class="w-3 h-3"></i> ${ex.payer} Paid</p>
+                        <h4 class="text-xl md:text-2xl font-black italic magazine-title leading-tight truncate text-neutral-800">${ex.item}</h4>
+                    </div>
+                    <div class="flex items-center gap-5 md:gap-8">
+                        <div class="text-right">
+                            <div class="font-black text-base md:text-xl text-neutral-900">${Math.round(Number(ex.amount)).toLocaleString()} <span class="text-[10px] md:text-[12px] font-bold text-neutral-400">VND</span></div>
+                            <div class="text-[10px] md:text-[12px] font-bold text-neutral-500 mt-1">≈ NT$ ${Math.round(Number(ex.amount) * rate).toLocaleString()}</div>
+                        </div>
+                        <button onclick="deleteExpense('${ex.id}')" class="w-12 h-12 md:w-14 md:h-14 flex items-center justify-center bg-red-50 hover:bg-red-500 text-red-500 hover:text-white rounded-2xl active:scale-95 transition-all flex-shrink-0 shadow-sm">
+                            <i data-lucide="trash-2" class="w-5 h-5 md:w-6 md:h-6"></i>
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+
+            document.getElementById('expenseList').innerHTML = listHtml || `<div class="py-16 text-center text-neutral-400 bg-white rounded-[32px] border border-black/5 shadow-sm"><i data-lucide="receipt" class="w-12 h-12 md:w-16 md:h-16 mx-auto mb-4 opacity-20"></i><p class="text-[11px] md:text-[13px] font-black tracking-[0.2em] uppercase">No Records Yet</p></div>`;
+            lucide.createIcons();
+        };
+
+        // 🌟 初始化與更新「探索地圖」功能 🌟
+        let myMap = null;
+        let markersLayer = null;
+        window.geocodeCache = JSON.parse(localStorage.getItem('geocodeCache') || '{}');
+        window.isMapLoading = false;
+
+        window.initOrUpdateMap = async function() {
+            if (!myMap) {
+                myMap = L.map('interactiveMap').setView([21.0285, 105.8542], 13);
+                L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+                    attribution: '&copy; OpenStreetMap',
+                    maxZoom: 19
+                }).addTo(myMap);
+                markersLayer = L.layerGroup().addTo(myMap);
+            }
+            
+            setTimeout(() => { myMap.invalidateSize(); }, 300);
+
+            if(window.isMapLoading) return;
+
+            const data = window.travelApp.exploreData || [];
+            if (data.length === 0) return;
+
+            window.isMapLoading = true;
+            document.getElementById('mapTotal').innerText = data.length;
+            document.getElementById('mapProgress').innerText = 0;
+            document.getElementById('mapLoading').classList.remove('opacity-0');
+            
+            markersLayer.clearLayers();
+            const bounds = [];
+            
+            let loaded = 0;
+            for (let i = 0; i < data.length; i++) {
+                const item = data[i];
+                const safeTitle = item.title || item.name;
+                if(!safeTitle) continue;
+
+                const query = `${safeTitle} Hanoi`;
+                let coords = window.geocodeCache[safeTitle];
+                
+                if (!coords) {
+                    try {
+                        const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`);
+                        const result = await res.json();
+                        if (result && result.length > 0) {
+                            coords = { lat: parseFloat(result[0].lat), lng: parseFloat(result[0].lon) };
+                            window.geocodeCache[safeTitle] = coords;
+                            localStorage.setItem('geocodeCache', JSON.stringify(window.geocodeCache));
+                        } else {
+                            coords = { lat: 21.0285 + (Math.random()-0.5)*0.05, lng: 105.8542 + (Math.random()-0.5)*0.05 };
+                            window.geocodeCache[safeTitle] = coords; 
+                            localStorage.setItem('geocodeCache', JSON.stringify(window.geocodeCache));
+                        }
+                    } catch(e) { console.error(e); }
+                    await new Promise(r => setTimeout(r, 1000)); 
+                }
+
+                loaded++;
+                document.getElementById('mapProgress').innerText = loaded;
+
+                if (coords) {
+                    const isVisited = window.travelApp.visited.some(v => (v.name || v.title) === safeTitle);
+                    const markerColor = isVisited ? '#10b981' : '#f15a24';
+                    
+                    const customIcon = L.divIcon({
+                        className: 'custom-map-marker',
+                        html: `<div style="background-color: ${markerColor}; width: 18px; height: 18px; border-radius: 50%; border: 3px solid white; box-shadow: 0 4px 10px rgba(0,0,0,0.3);"></div>`,
+                        iconSize: [18, 18],
+                        iconAnchor: [9, 9]
+                    });
+
+                    const popupContent = `
+                        <div style="font-family: 'Plus Jakarta Sans', sans-serif; padding: 6px;">
+                            <p style="font-size: 10px; font-weight: 800; color: #a3a3a3; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">${item.category || '探索'}</p>
+                            <h4 style="font-size: 16px; font-weight: 900; color: #1a1a1a; margin-bottom: 10px; line-height: 1.2;">${safeTitle}</h4>
+                            <a href="${item.map}" target="_blank" style="font-size: 11px; font-weight: 800; color: #3b82f6; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; background: #eff6ff; border-radius: 8px;">在 Google Maps 開啟 &rarr;</a>
+                        </div>
+                    `;
+
+                    const marker = L.marker([coords.lat, coords.lng], {icon: customIcon}).bindPopup(popupContent);
+                    markersLayer.addLayer(marker);
+                    bounds.push([coords.lat, coords.lng]);
+                }
+            }
+            
+            document.getElementById('mapLoading').classList.add('opacity-0');
+            if (bounds.length > 0) {
+                myMap.fitBounds(bounds, { padding: [50, 50] });
+            }
+            window.isMapLoading = false;
+        };
+
+        const phrasesData = [
+            { vi: "Xin chào", zh: "你好", cat: "basic" },
+            { vi: "Cảm ơn", zh: "謝謝", cat: "basic" },
+            { vi: "Xin lỗi", zh: "對不起 / 不好意思", cat: "basic" },
+            { vi: "Tạm biệt", zh: "再見", cat: "basic" },
+            { vi: "Vâng / Dạ", zh: "是 / 好的", cat: "basic" },
+            { vi: "Không", zh: "不是 / 不要", cat: "basic" },
+            { vi: "Bạn có nói tiếng Anh không?", zh: "你會說英文嗎？", cat: "basic" },
+            { vi: "Tôi không hiểu", zh: "我聽不懂", cat: "basic" },
+            { vi: "Nhà vệ sinh ở đâu?", zh: "廁所在哪裡？", cat: "basic" },
+            { vi: "Rất vui được gặp bạn", zh: "很高興認識你", cat: "basic" },
+            { vi: "Tính tiền", zh: "結帳 / 買單", cat: "dining" },
+            { vi: "Ngon quá!", zh: "很好吃！", cat: "dining" },
+            { vi: "Không cay", zh: "不要辣", cat: "dining" },
+            { vi: "Không đá", zh: "去冰", cat: "dining" },
+            { vi: "Một ly cà phê sữa đá", zh: "一杯冰煉乳咖啡", cat: "dining" },
+            { vi: "Cho tôi thực đơn", zh: "請給我菜單", cat: "dining" },
+            { vi: "Xin hỏi cái này có thịt bò không?", zh: "請問這個有牛肉嗎？", cat: "dining" },
+            { vi: "Không cho rau mùi", zh: "我不要加香菜", cat: "dining" },
+            { vi: "Bao nhiêu tiền?", zh: "多少錢？", cat: "shopping" },
+            { vi: "Quá đắt!", zh: "太貴了！", cat: "shopping" },
+            { vi: "Có giảm giá không?", zh: "可以便宜一點嗎？", cat: "shopping" },
+            { vi: "Tôi muốn đi đến đây", zh: "我想去这里 (指著地圖)", cat: "transport" },
+            { vi: "Đi thẳng", zh: "直走", cat: "transport" },
+            { vi: "Rẽ trái", zh: "左轉", cat: "transport" },
+            { vi: "Rẽ phải", zh: "右轉", cat: "transport" },
+            { vi: "Dừng lại ở đây", zh: "停在這裡", cat: "transport" },
+            { vi: "Khách sạn của tôi ở đây", zh: "我的飯店在這裡", cat: "transport" },
+            { vi: "Xin giúp tôi", zh: "請幫幫我", cat: "emergency" },
+            { vi: "Cứu tôi với!", zh: "救命！", cat: "emergency" },
+            { vi: "Tôi bị lạc", zh: "我迷路了", cat: "emergency" },
+            { vi: "Xin gọi cảnh sát", zh: "請叫警察", cat: "emergency" },
+            { vi: "Bệnh viện ở đâu?", zh: "醫院在哪裡？", cat: "emergency" }
+        ];
+
+        let currentPhraseCat = 'all';
+        const phraseCategories = [
+            { id: 'all', name: '全部' }, { id: 'basic', name: '常用' }, { id: 'dining', name: '餐飲' },
+            { id: 'shopping', name: '購物' }, { id: 'transport', name: '交通' }, { id: 'emergency', name: '緊急' }
+        ];
+
+        function renderPhrases(cat = currentPhraseCat) {
+            currentPhraseCat = cat;
+            document.getElementById("phraseCategoryButtons").innerHTML = phraseCategories.map(c => `
+                <button onclick="renderPhrases('${c.id}')"
+                    class="flex-none px-8 md:px-10 py-3.5 md:py-4 rounded-full text-[11px] md:text-[13px] font-black tracking-widest transition-all duration-300 ${currentPhraseCat === c.id ? 'bg-neutral-900 text-white shadow-[0_8px_20px_rgba(0,0,0,0.15)] md:translate-y-[-2px]' : 'bg-white/80 backdrop-blur-sm text-neutral-400 hover:text-neutral-700 border border-black/5 hover:bg-white hover:shadow-sm'}">
+                    ${c.name}
+                </button>
+            `).join("");
+
+            const list = document.getElementById("phrasesList");
+            const filtered = currentPhraseCat === 'all' ? phrasesData : phrasesData.filter(p => p.cat === currentPhraseCat);
+            
+            list.innerHTML = filtered.map((item, idx) => `
+                <div class="content-card p-6 md:p-8 border border-black/5 flex justify-between items-center animate-in fade-in slide-in-from-bottom-2 duration-300 hover:shadow-lg transition-all" style="animation-delay: ${(idx % 10) * 30}ms">
+                    <div class="flex-1 pr-6">
+                        <h4 class="text-xl md:text-2xl font-black text-neutral-800 leading-tight mb-2">${item.vi}</h4>
+                        <p class="text-[13px] md:text-[14px] font-bold text-neutral-400">${item.zh}</p>
+                    </div>
+                    <button data-text="${item.vi.replace(/"/g, '&quot;')}" onclick="speakVietnamese(this.dataset.text)" class="flex-shrink-0 w-14 h-14 md:w-16 md:h-16 flex items-center justify-center bg-orange-50 hover:bg-[var(--tag-orange)] rounded-2xl text-[var(--tag-orange)] hover:text-white active:scale-95 transition-all shadow-[inset_0_2px_4px_rgba(0,0,0,0.02)] hover:shadow-[0_8px_20px_rgba(241,90,36,0.25)] border border-orange-100/50">
+                        <i data-lucide="volume-2" class="w-6 h-6 md:w-7 md:h-7"></i>
+                    </button>
+                </div>
+            `).join("");
+            lucide.createIcons();
+        }
+
+        function speakVietnamese(text) {
+            if (!window.speechSynthesis) { showToast("您的裝置不支援語音發音功能。"); return; }
+            window.speechSynthesis.cancel();
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'vi-VN';
+            utterance.rate = 0.85;
+
+            const voices = window.speechSynthesis.getVoices();
+            const viVoices = voices.filter(v => v.lang.includes('vi'));
+            const maleVoice = viVoices.find(v => v.name.toLowerCase().includes('male') || v.name.toLowerCase().includes('nam'));
+            
+            if (maleVoice) { utterance.voice = maleVoice; } else if (viVoices.length > 0) { utterance.voice = viVoices[0]; }
+            window.speechSynthesis.speak(utterance);
+        }
+
+        function showTab(id) {
+            document.querySelectorAll(".tab-content").forEach(t => t.classList.add("hidden"));
+            document.getElementById(id).classList.remove("hidden");
+            
+            const titles = { home: 'Holiday in Hanoi', itinerary: 'Day Plans', explore: 'Discover', mapTab: 'Discover Map', phrases: 'Holiday in Hanoi', expenses: 'Shared Ledger' };
+            document.getElementById("pageTitle").innerText = titles[id] || '';
+            
+            document.querySelectorAll(".nav-container button").forEach(nav => {
+                nav.classList.remove("nav-active-dot", "text-neutral-900");
+                nav.classList.add("text-neutral-400");
+            });
+            const activeBtn = document.getElementById(`nav-${id}`);
+            if(activeBtn) {
+                activeBtn.classList.remove("text-neutral-400");
+                activeBtn.classList.add("nav-active-dot", "text-neutral-900");
+            }
+
+            document.querySelectorAll(".nav-btn-desktop").forEach(nav => {
+                nav.classList.remove("text-neutral-900", "bg-neutral-100");
+                nav.classList.add("text-neutral-500");
+            });
+            const activeDesktopBtn = document.getElementById(`nav-desktop-${id}`);
+            if(activeDesktopBtn) {
+                activeDesktopBtn.classList.remove("text-neutral-500");
+                activeDesktopBtn.classList.add("text-neutral-900", "bg-neutral-100");
+            }
+            
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            
+            if (id === 'explore') renderExplore();
+            if (id === 'expenses') renderExpenses();
+            if (id === 'phrases') renderPhrases();
+            
+            // 點擊地圖 Tab 時觸發載入
+            if (id === 'mapTab') {
+                if (window.myMap) {
+                    setTimeout(() => { window.myMap.invalidateSize(); }, 300);
+                }
+                initOrUpdateMap();
+            }
+            
+            lucide.createIcons();
+        }
+    </script>
+</body>
+</html>
